@@ -4,6 +4,8 @@ The backend never computes or changes a score: it stores what the device sends.
 
 Lifecycle:
   POST /api/sessions -> PENDING (attempt reserved, command queued, long-poll woken)
+  POST /api/device/start_request (track START button, player still on the kiosk result
+                       screen) -> PENDING for that player's next attempt, same as "Play again"
   device ack accepted:true within ack_timeout_s -> COUNTDOWN  (attempt is now used)
   device ack accepted:false / no ack           -> FAILED     (attempt NOT used)
   device status RUNNING/OVERTIME for session   -> RUNNING
@@ -62,6 +64,7 @@ class Game:
         self.db = db
         self.hub = hub
         self._unknown_logged: set[str] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()  # strong refs for background ack waits
 
     # ------------------------------------------------------------------ helpers
     def settings(self) -> app_settings.EventSettings:
@@ -126,11 +129,36 @@ class Game:
 
         async with rt.lock:
             reserved = await run_in_threadpool(self._reserve, device_id, name, phone, st)
-            session_id = reserved["session_id"]
-            fut = self.hub.expect_ack(session_id)
-            self.hub.wake(device_id)
-            self._broadcast_session_event("pending", reserved)
+            fut = self._queue_start(device_id, reserved)
 
+        ok, ack = await self._await_start(reserved, fut)
+        if ok:
+            return {
+                "session_id": reserved["session_id"],
+                "attempt": reserved["attempt"],
+                "max_attempts": reserved["allowed"],
+                "attempts_left_after": reserved["left_after"],
+                "countdown_s": st.countdown_s,
+            }
+        if ack is None:
+            raise ApiError("DEVICE_OFFLINE", "The track did not respond. Please try again.", reason="ack_timeout")
+        raise ApiError("DEVICE_REJECTED", reason=ack.reason or "unknown")
+
+    def _queue_start(self, device_id: str, reserved: dict[str, Any]) -> asyncio.Future[AckResult]:
+        """Call while holding the device lock, right after a reservation committed."""
+        fut = self.hub.expect_ack(reserved["session_id"])
+        self.hub.wake(device_id)
+        self._broadcast_session_event("pending", reserved)
+        return fut
+
+    async def _await_start(
+        self, reserved: dict[str, Any], fut: asyncio.Future[AckResult]
+    ) -> tuple[bool, AckResult | None]:
+        """Wait for the device ack: PENDING -> COUNTDOWN, or FAILED (attempt not used).
+
+        Returns (started, ack); ack is None when the device did not answer in time.
+        """
+        session_id = reserved["session_id"]
         try:
             ack: AckResult | None = await asyncio.wait_for(asyncio.shield(fut), self.config.ack_timeout_s)
         except (asyncio.TimeoutError, TimeoutError):
@@ -139,16 +167,9 @@ class Game:
             self.hub.drop_ack(session_id)
 
         if ack is not None and ack.accepted:
-            ok = await run_in_threadpool(self._mark_acked, session_id)
-            if ok:
+            if await run_in_threadpool(self._mark_acked, session_id):
                 self._broadcast_session_event("countdown", reserved)
-                return {
-                    "session_id": session_id,
-                    "attempt": reserved["attempt"],
-                    "max_attempts": reserved["allowed"],
-                    "attempts_left_after": reserved["left_after"],
-                    "countdown_s": st.countdown_s,
-                }
+                return True, ack
             ack = AckResult(False, "session_changed")
 
         reason = "ack_timeout" if ack is None else f"rejected:{ack.reason or 'unknown'}"
@@ -156,9 +177,9 @@ class Game:
         self._broadcast_session_event("failed", {**reserved, "reason": reason})
         if ack is None:
             log.warning("session %s: no device ack within %.1fs", session_id, self.config.ack_timeout_s)
-            raise ApiError("DEVICE_OFFLINE", "The track did not respond. Please try again.", reason="ack_timeout")
-        log.info("session %s rejected by device: %s", session_id, ack.reason)
-        raise ApiError("DEVICE_REJECTED", reason=ack.reason or "unknown")
+        else:
+            log.info("session %s rejected by device: %s", session_id, ack.reason)
+        return False, ack
 
     def _reserve(self, device_id: str, name: str, phone: str, st: app_settings.EventSettings) -> dict[str, Any]:
         """One DB transaction: upsert player, check attempts & track, insert PENDING session + command."""
@@ -174,34 +195,114 @@ class Game:
                     s.flush()
                 elif p.consent_at is None:
                     p.consent_at = now
-                used = players.attempts_used(s, p.id)
-                allowed = players.attempts_allowed(p, st.max_attempts)
-                if used >= allowed:
+                reserved = self._insert_session(s, device_id, p, st, now)
+                if reserved is None:
                     raise ApiError("NO_ATTEMPTS_LEFT")
-                attempt = used + 1
-                gs = GameSession(player_id=p.id, device_id=device_id, attempt_no=attempt, status=PENDING, created_at=now)
-                s.add(gs)
-                s.flush()
-                cmd = StartSessionCommand(
-                    session_id=gs.id,
-                    player_name=display_name(p.name),
-                    attempt=attempt,
-                    max_attempts=allowed,
-                    countdown_s=st.countdown_s,
-                )
-                s.add(DeviceCommand(device_id=device_id, session_id=gs.id, payload_json=cmd.model_dump(), created_at=now))
-                return {
-                    "session_id": gs.id,
-                    "player_id": p.id,
-                    "name": p.name,
-                    "driver": display_name(p.name),
-                    "attempt": attempt,
-                    "allowed": allowed,
-                    "left_after": allowed - attempt,
-                }
+                return reserved
         except IntegrityError:
             # Partial unique indexes: another active session on this track / attempt taken.
             raise ApiError("TRACK_BUSY")
+
+    def _insert_session(
+        self, s: Session, device_id: str, p: Player, st: app_settings.EventSettings, now: datetime
+    ) -> dict[str, Any] | None:
+        """Insert the player's next PENDING session + its start_session command; None if no attempts left."""
+        used = players.attempts_used(s, p.id)
+        allowed = players.attempts_allowed(p, st.max_attempts)
+        if used >= allowed:
+            return None
+        attempt = used + 1
+        gs = GameSession(player_id=p.id, device_id=device_id, attempt_no=attempt, status=PENDING, created_at=now)
+        s.add(gs)
+        s.flush()
+        cmd = StartSessionCommand(
+            session_id=gs.id,
+            player_name=display_name(p.name),
+            attempt=attempt,
+            max_attempts=allowed,
+            countdown_s=st.countdown_s,
+        )
+        s.add(DeviceCommand(device_id=device_id, session_id=gs.id, payload_json=cmd.model_dump(), created_at=now))
+        return {
+            "session_id": gs.id,
+            "player_id": p.id,
+            "name": p.name,
+            "driver": display_name(p.name),
+            "attempt": attempt,
+            "allowed": allowed,
+            "left_after": allowed - attempt,
+        }
+
+    # ------------------------------------------------------------------ device: START button
+    async def start_request(self, device_id: str) -> dict[str, Any]:
+        """The track's START button: give the track to the player still on the kiosk result screen.
+
+        Queues that player's next session exactly like the kiosk's "Play again" (same attempt
+        counting, same command, same ack handling). Otherwise says why not, so the device can
+        fall back to a local (unsaved) game.
+        """
+        st = await run_in_threadpool(self.settings)
+        if not st.kiosk_open:
+            return {"queued": False, "reason": "kiosk_closed"}
+        rt = self.hub.device(device_id)
+        if rt.lock.locked() or self.device_in_game(device_id):
+            return {"queued": False, "reason": "busy"}
+
+        async with rt.lock:
+            reserved = await run_in_threadpool(self._reserve_next, device_id, st)
+            if "reason" in reserved:
+                return {"queued": False, "reason": reserved["reason"]}
+            fut = self._queue_start(device_id, reserved)
+
+        # Nobody is waiting on an HTTP response for the ack: finish the start in the background.
+        task = asyncio.create_task(self._await_start(reserved, fut))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        log.info(
+            "START on %s: queued attempt %d for player %d (after session %s)",
+            device_id, reserved["attempt"], reserved["player_id"], reserved["previous_session_id"],
+        )
+        return {"queued": True, "session_id": reserved["session_id"]}
+
+    def _reserve_next(self, device_id: str, st: app_settings.EventSettings) -> dict[str, Any]:
+        """One DB transaction: find the player waiting on the result screen and reserve their next attempt.
+
+        Returns the reservation (with "previous_session_id") or {"reason": ...}.
+        """
+        now = utcnow()
+        try:
+            with self.db.session() as s:
+                if self._active_session(s, device_id) is not None:
+                    return {"reason": "busy"}
+                # FAILED sessions never ran (attempt not used), so they don't end the result screen...
+                last = s.execute(
+                    select(GameSession)
+                    .where(GameSession.device_id == device_id, GameSession.status != FAILED)
+                    .order_by(GameSession.created_at.desc())
+                    .limit(1)
+                ).scalars().first()
+                if last is None or last.status != FINISHED:
+                    return {"reason": "no_waiting_player"}
+                ended = last.result_received_at or last.ended_at  # server clock where possible
+                if ended is None or now - ended > timedelta(seconds=st.result_screen_s + 10):
+                    return {"reason": "no_waiting_player"}
+                # ...unless someone else tried to register since: then the kiosk has moved on.
+                other = s.execute(
+                    select(GameSession.id).where(
+                        GameSession.device_id == device_id,
+                        GameSession.created_at > last.created_at,
+                        GameSession.player_id != last.player_id,
+                    ).limit(1)
+                ).first()
+                p = last.player
+                if other is not None or p.deleted_at is not None:
+                    return {"reason": "no_waiting_player"}
+                reserved = self._insert_session(s, device_id, p, st, now)
+                if reserved is None:
+                    return {"reason": "no_attempts_left"}
+                return {**reserved, "previous_session_id": last.id}
+        except IntegrityError:
+            return {"reason": "busy"}
 
     def _mark_acked(self, session_id: str) -> bool:
         with self.db.session() as s:
@@ -538,7 +639,10 @@ class Game:
     def _broadcast_session_event(self, event: str, data: dict[str, Any]) -> None:
         public = {"type": "session", "event": event, "session_id": data["session_id"], "driver": data.get("driver"),
                   "attempt": data.get("attempt"), "max_attempts": data.get("allowed")}
-        admin = {**public, "name": data.get("name"), "player_id": data.get("player_id"), "reason": data.get("reason")}
+        if data.get("previous_session_id"):
+            # Started from the track's START button: the kiosk hands over from this result screen.
+            public["previous_session_id"] = data["previous_session_id"]
+        admin ={**public, "name": data.get("name"), "player_id": data.get("player_id"), "reason": data.get("reason")}
         self.hub.broadcast(public, admin)
 
     def _broadcast_device(self, device_id: str) -> None:

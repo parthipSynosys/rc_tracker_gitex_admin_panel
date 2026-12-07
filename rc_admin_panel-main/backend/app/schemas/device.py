@@ -32,6 +32,11 @@ class AckIn(BaseModel):
     reason: str | None = None
 
 
+class StartRequestIn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    device_id: str = Field(min_length=1, max_length=64)
+
+
 class StatusIn(BaseModel):
     model_config = ConfigDict(extra="allow")
     device_id: str = Field(min_length=1, max_length=64)

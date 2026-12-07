@@ -9,6 +9,8 @@ import { RegisterForm } from './RegisterForm'
 import { LiveScreen, ResultScreen } from './screens'
 
 export const INACTIVITY_MS = 60_000
+/** Give up waiting for the countdown/failed event of a START-button hand-off after this long. */
+export const HANDOFF_WAIT_MS = 15_000
 
 type Screen =
   | { name: 'register' }
@@ -61,6 +63,10 @@ export function KioskApp() {
   const player = useRef<{ name: string; phone: string } | null>(null)
   const [againBusy, setAgainBusy] = useState(false)
   const [againError, setAgainError] = useState<string | null>(null)
+  // Session the track's START button is starting for the player on the result screen (until its ack).
+  const [handoff, setHandoff] = useState<string | null>(null)
+  const screenRef = useRef(screen)
+  screenRef.current = screen
 
   const onMessage = useCallback(
     (m: LiveMessage) => {
@@ -79,10 +85,39 @@ export function KioskApp() {
           qc.invalidateQueries({ queryKey: ['kiosk-state'] })
           break
         case 'kiosk':
-        case 'session':
           qc.invalidateQueries({ queryKey: ['kiosk-state'] })
-          if (m.type === 'session') qc.invalidateQueries({ queryKey: ['session', m.session_id] })
           break
+        case 'session': {
+          qc.invalidateQueries({ queryKey: ['kiosk-state'] })
+          qc.invalidateQueries({ queryKey: ['session', m.session_id] })
+          // START pressed on the track while this player is still on the result screen: their next
+          // attempt was started by the backend. Same as "Play again" once the device accepted it.
+          const cur = screenRef.current
+          if (cur.name !== 'result' && cur.name !== 'live') break
+          const prev = cur.session
+          if (!m.previous_session_id || m.previous_session_id !== prev.session_id) break
+          if (m.event === 'pending') {
+            setHandoff(m.session_id)
+          } else if (m.event === 'countdown') {
+            const maxAttempts = m.max_attempts ?? prev.max_attempts
+            const attempt = m.attempt ?? prev.attempt + 1
+            setHandoff(null)
+            setAgainError(null)
+            setScreen({
+              name: 'countdown',
+              session: {
+                session_id: m.session_id,
+                attempt,
+                max_attempts: maxAttempts,
+                attempts_left_after: Math.max(0, maxAttempts - attempt),
+                countdown_s: qc.getQueryData<KioskState>(['kiosk-state'])?.countdown_s ?? prev.countdown_s,
+              },
+            })
+          } else if (m.event === 'failed') {
+            setHandoff(null)
+          }
+          break
+        }
         case 'result':
           qc.invalidateQueries({ queryKey: ['kiosk-state'] })
           qc.invalidateQueries({ queryKey: ['session', m.session_id] })
@@ -98,12 +133,20 @@ export function KioskApp() {
     player.current = null
     setAgainError(null)
     setAgainBusy(false)
+    setHandoff(null)
     qc.removeQueries({ queryKey: ['session'] })
     setFormKey((k) => k + 1)
     setScreen({ name: 'register' })
   }, [qc])
 
   useInactivity(screen.name === 'register', INACTIVITY_MS, reset)
+
+  // Safety net if the hand-off's countdown/failed event is lost (socket drop): stop waiting for it.
+  useEffect(() => {
+    if (!handoff) return
+    const t = setTimeout(() => setHandoff(null), HANDOFF_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [handoff])
 
   const activeSession = screen.name === 'register' ? null : screen.session
   const sessionQ = useQuery({
@@ -122,6 +165,11 @@ export function KioskApp() {
 
   const myLive = live && activeSession && live.session_id === activeSession.session_id ? live : null
   const state = stateQ.data
+  // The result screen's session is over, so a busy track means another game: a local test game
+  // (session_id null) or this player's next attempt being started from the track. Either way the
+  // player must not be sent away while it runs; Play again comes back once the track is free.
+  const trackBusyElsewhere = !!state?.busy && state.current?.session_id !== activeSession?.session_id
+  const resultPaused = handoff !== null || trackBusyElsewhere
 
   async function playAgain() {
     if (!player.current) return
@@ -180,7 +228,8 @@ export function KioskApp() {
           key={screen.session.session_id}
           view={sessionQ.data}
           autoReturnS={state?.result_screen_s ?? 20}
-          canPlayAgain={!!state && state.device_online && !state.busy && state.kiosk_open}
+          canPlayAgain={!!state && state.device_online && !state.busy && state.kiosk_open && !handoff}
+          paused={resultPaused}
           playAgainBusy={againBusy}
           playAgainError={againError}
           onPlayAgain={playAgain}

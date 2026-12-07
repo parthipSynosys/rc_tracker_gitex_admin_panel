@@ -9,6 +9,11 @@ random driving events, then posts the result (retried until 2xx, like monitor.py
     python tools/device_simulator.py --no-sensor          # no MPU-6050: live_score/total = null
     python tools/device_simulator.py --no-ack             # never ack (backend times out after 5 s)
     python tools/device_simulator.py --game-s 4 6         # short games (demos / e2e tests)
+    python tools/device_simulator.py --auto-start 8       # press START 8 s after each saved game
+
+Press Enter in this window to press the track's START button: the simulator asks the backend
+(POST /api/device/start_request) to give the track to the player on the kiosk result screen, and
+runs a local, unsaved game (session_id null) when nobody is waiting - like monitor.py.
 
 Key: --key, or env TRACKER_DEVICE_KEY, or env DEVICE_KEY (also read from ../.env).
 """
@@ -38,6 +43,7 @@ PENALTY = {
 CAT_OF = {"BRAKE": "braking", "ACCEL": "acceleration", "CORNER": "cornering"}
 TIME_LIMIT_S = 30.0  # like monitor.py GAME_TIME_S: countdown, then OVERTIME counts on
 TARGET_S = 30.0
+LOCAL_COUNTDOWN_S = 3  # countdown of a game started with START when nobody is waiting
 
 
 def now_iso() -> str:
@@ -94,6 +100,8 @@ class Simulator:
         self.a = args
         self.http = Http(args.url, args.key)
         self.commands: queue.Queue[dict] = queue.Queue()
+        self.presses: queue.Queue[str] = queue.Queue()  # "start" (button) / "local" (backend said no)
+        self.auto_start_at: float | None = None
         self.outbox: queue.Queue[tuple[str, str, dict]] = queue.Queue()
         self.stop = threading.Event()
         self.rng = random.Random(args.seed)
@@ -182,6 +190,38 @@ class Simulator:
             except Exception as e:  # noqa: BLE001
                 self.log(f"status error: {e}")
                 time.sleep(1)
+
+    def keyboard(self):
+        """Enter = START button."""
+        for _ in sys.stdin:
+            self.presses.put("start")
+
+    def send_start_request(self):
+        """START pressed: hand the track to the waiting kiosk player, else fall back to a local game."""
+        def _go():
+            try:
+                code, resp = self.http.request(
+                    "POST", "/api/device/start_request", {"device_id": self.a.device_id}, timeout=4
+                )
+            except Exception as e:  # noqa: BLE001
+                code, resp = 0, {"error": str(e)}
+            if code == 200 and resp and resp.get("queued"):
+                self.log(f">> START: queued {resp['session_id']} - waiting for start_session")
+                return
+            self.log(f">> START: not queued ({(resp or {}).get('reason') or f'HTTP {code}'}) - local game")
+            self.presses.put("local")
+        threading.Thread(target=_go, daemon=True).start()
+
+    def handle_press(self, press: str):
+        if self.busy():
+            self.log(f"   START ignored: track busy ({self.state})")
+            return
+        if press == "start":
+            self.send_start_request()
+        else:  # local, unsaved game: like monitor.py when the button is pressed without a session
+            self.state = "COUNTDOWN"
+            self.countdown_until = time.monotonic() + LOCAL_COUNTDOWN_S
+            self.log("local game (not saved)")
 
     # ---------------------------------------------------------------- game logic
     def busy(self) -> bool:
@@ -291,6 +331,10 @@ class Simulator:
         if sid:
             self.outbox.put(("result", "/api/device/results", result))
             self.log(f"FINISH {result['clock']} score {result['score']['total']}")
+            if self.a.auto_start is not None:
+                self.auto_start_at = time.monotonic() + self.a.auto_start
+        else:
+            self.log(f"FINISH local game {result['clock']} (not saved)")
         self.session = None
 
     def status_body(self) -> dict:
@@ -316,9 +360,12 @@ class Simulator:
 
     def run(self):
         holder: dict = {}
-        for target in (self.poller, self.sender, lambda: self.status_sender(holder)):
+        threads = [self.poller, self.sender, lambda: self.status_sender(holder)]
+        if sys.stdin is not None and sys.stdin.isatty():
+            threads.append(self.keyboard)
+        for target in threads:
             threading.Thread(target=target, daemon=True).start()
-        self.log(f"simulator {self.a.device_id} -> {self.a.url}  (Ctrl+C to stop)")
+        self.log(f"simulator {self.a.device_id} -> {self.a.url}  (Enter = START button, Ctrl+C to stop)")
         next_status = 0.0
         try:
             while True:
@@ -326,6 +373,14 @@ class Simulator:
                 while True:
                     try:
                         self.handle_command(self.commands.get_nowait())
+                    except queue.Empty:
+                        break
+                if self.auto_start_at is not None and t >= self.auto_start_at:
+                    self.auto_start_at = None
+                    self.presses.put("start")
+                while True:
+                    try:
+                        self.handle_press(self.presses.get_nowait())
                     except queue.Empty:
                         break
                 if self.state == "COUNTDOWN" and t >= self.countdown_until:
@@ -356,6 +411,8 @@ def main(argv=None):
     p.add_argument("--no-ack", action="store_true", help="never ack (backend times out)")
     p.add_argument("--game-s", nargs=2, type=float, default=[25.0, 40.0], metavar=("MIN", "MAX"))
     p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--auto-start", type=float, default=None, metavar="S",
+                   help="press START S seconds after each saved game (player on the result screen)")
     a = p.parse_args(argv)
     a.key = a.key or load_env_key()
     if not a.key:

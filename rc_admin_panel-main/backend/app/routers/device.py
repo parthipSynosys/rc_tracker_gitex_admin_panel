@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..context import AppContext, get_ctx
 from ..errors import ApiError
-from ..schemas.device import AckIn, ResultIn, StatusIn
+from ..schemas.device import AckIn, ResultIn, StartRequestIn, StatusIn
 from ..security import device_key_ok
 
 log = logging.getLogger("app.device")
@@ -44,6 +44,12 @@ async def commands(
 async def ack(body: AckIn, ctx: AppContext = Depends(get_ctx)):
     code, payload = ctx.game.handle_ack(body)
     return JSONResponse(payload, status_code=code)
+
+
+@router.post("/start_request")
+async def start_request(body: StartRequestIn, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """START pressed on the track: 200 {"queued":true,"session_id"} or {"queued":false,"reason"}."""
+    return await ctx.game.start_request(body.device_id)
 
 
 @router.post("/status")

@@ -75,6 +75,7 @@ export function ResultScreen({
   view,
   autoReturnS,
   canPlayAgain,
+  paused = false,
   playAgainBusy,
   playAgainError,
   onPlayAgain,
@@ -83,6 +84,8 @@ export function ResultScreen({
   view: SessionView
   autoReturnS: number
   canPlayAgain: boolean
+  /** Freeze the Done countdown (track busy with another game, or this player's next game is starting). */
+  paused?: boolean
   playAgainBusy: boolean
   playAgainError: string | null
   onPlayAgain: () => void
@@ -90,12 +93,13 @@ export function ResultScreen({
 }) {
   const [left, setLeft] = useState(autoReturnS)
   useEffect(() => {
+    if (paused) return
     const id = setInterval(() => setLeft((l) => l - 1), 1000)
     return () => clearInterval(id)
-  }, [])
+  }, [paused])
   useEffect(() => {
-    if (left <= 0 && !playAgainBusy) onDone()
-  }, [left, playAgainBusy, onDone])
+    if (left <= 0 && !playAgainBusy && !paused) onDone()
+  }, [left, playAgainBusy, paused, onDone])
 
   const hasScore = view.score_total !== null
   return (
@@ -113,6 +117,11 @@ export function ResultScreen({
       ) : (
         <div className="text-center">
           <div className="text-5xl font-black text-slate-300 sm:text-7xl" data-testid="final-score">No score</div>
+        </div>
+      )}
+      {paused && (
+        <div className="text-center text-lg text-slate-400 sm:text-2xl" data-testid="result-paused">
+          Track in use – please wait.
         </div>
       )}
       {playAgainError && <div role="alert" className="text-center text-lg text-amber-300 sm:text-2xl">{playAgainError}</div>}

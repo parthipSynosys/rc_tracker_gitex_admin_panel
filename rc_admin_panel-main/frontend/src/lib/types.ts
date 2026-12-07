@@ -97,7 +97,17 @@ export type LiveMessage =
   | LiveStatus
   | { type: 'hello'; state: KioskState }
   | { type: 'device'; device_id: string; online: boolean }
-  | { type: 'session'; event: string; session_id: string; driver?: string; reason?: string }
+  | {
+      type: 'session'
+      event: string
+      session_id: string
+      driver?: string
+      reason?: string
+      attempt?: number
+      max_attempts?: number
+      /** Set when the track's START button started this session for the player on that result screen. */
+      previous_session_id?: string
+    }
   | { type: 'result'; session_id: string; driver: string; score_total: number | null }
   | { type: 'leaderboard' }
   | { type: 'kiosk' }

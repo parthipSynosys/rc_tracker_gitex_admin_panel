@@ -10,6 +10,7 @@ Shared with `monitor.py`. **Field names are fixed.** The backend implementation 
 |---|---|---|
 | `GET /api/device/commands?device_id=track-1&wait=20` | long-poll (server caps at 25 s) | `200 {"command": {...}}` or `204` |
 | `POST /api/device/ack` | `{"device_id","session_id","accepted":true}` or `{..., "accepted":false, "reason":"busy"}` | `200 {"ok":true}`; `409` if no kiosk request is waiting (late ack) |
+| `POST /api/device/start_request` | `{"device_id":"track-1"}`, sent when START is pressed on the track (see below) | `200 {"queued":true,"session_id":"<uuid>"}` or `200 {"queued":false,"reason":"no_waiting_player\|kiosk_closed\|busy\|no_attempts_left"}`; wrong key ⇒ `401` |
 | `POST /api/device/status` | see below | `200 {"ok":true}` (also for unknown `session_id`) |
 | `POST /api/device/results` | see below; idempotent on `session_id` | `200 {"ok":true,"duplicate":false}`, repeat ⇒ `200 {"ok":true,"duplicate":true}`, unknown session ⇒ `200 {"ok":false,"ignored":true,"reason":"unknown_session"}`, wrong device ⇒ `409` |
 
@@ -19,6 +20,20 @@ Command:
 ```
 The device acks within 2 s; the backend waits at most 5 s (`ACK_TIMEOUT_S`). A command that was not picked up
 before the timeout is cancelled and never delivered later.
+
+START button (`start_request`): call it **before** starting a game locally.
+- `queued:true`: the player still on the kiosk result screen gets their next attempt. Do **not** start a local game:
+  the usual `start_session` command for `session_id` arrives on the long-poll right away; ack it and run it as normal
+  (same ack timeout, same countdown, result posted with that `session_id`).
+- `queued:false`: nobody is waiting (or the kiosk is closed / track busy / no chances left). Start the local game as
+  before (`session_id: null`; it is not saved). If the call fails (network, 5xx), also fall back to a local game.
+
+The backend queues a session only if the kiosk is open, no session is active on the device, the device is not in a
+game, and the device's most recent session (FAILED ones are skipped: they never ran) ended `FINISHED` no more than
+`result_screen_s` + 10 s ago (server receive time of the result) for a player with chances left, and no other player
+has tried to register since. The new session is created exactly like the kiosk's "Play again" (same attempt counting);
+its WebSocket `session` events (`pending`, then `countdown` or `failed`) carry `"previous_session_id"` so the kiosk
+moves from that result screen to the countdown. Repeated presses get `busy` while that session is active.
 
 Status (every 0.5 s during countdown/game, every 2 s otherwise; device is *online* if a status arrived in the last 6 s):
 ```json
@@ -45,6 +60,7 @@ Result (stored verbatim in `sessions.result_json`; the backend never recomputes 
 | Device message | Session |
 |---|---|
 | kiosk `POST /api/sessions` | `PENDING` (attempt reserved, command queued, long-poll woken) |
+| `start_request` with a player waiting on the result screen | `PENDING` for that player's next attempt (same as kiosk "Play again"); the ack is then handled the same way |
 | ack `accepted:true` (≤ 5 s) | `COUNTDOWN`: **the attempt is used** |
 | ack `accepted:false` or no ack | `FAILED`: attempt not used, kiosk gets 503 |
 | status with this `session_id` and `state` RUNNING/OVERTIME | `RUNNING` |
