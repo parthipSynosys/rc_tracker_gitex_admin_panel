@@ -21,6 +21,17 @@ Command:
 The device acks within 2 s; the backend waits at most 5 s (`ACK_TIMEOUT_S`). A command that was not picked up
 before the timeout is cancelled and never delivered later.
 
+Play again in overtime (kiosk button): the backend sends
+```json
+{"type":"end_session","session_id":"<uuid>","reason":"play_again"}
+```
+End that game now exactly like the END button and post its result as usual (`end_reason` `button`). No ack. Ignore it
+if that session's game is not running any more. It is only sent while the device reports `OVERTIME` for that session,
+and dropped if not picked up within 15 s. The kiosk then starts the player's next attempt with a normal `start_session`.
+
+Time limit: the game ends by itself when the overtime reaches `GAME_MAX_OVERTIME_S` (30 s, i.e. `-0:30`), with
+`end_reason` `time`.
+
 START button (`start_request`): call it **before** starting a game locally.
 - `queued:true`: the player still on the kiosk result screen gets their next attempt. Do **not** start a local game:
   the usual `start_session` command for `session_id` arrives on the long-poll right away; ack it and run it as normal
@@ -45,7 +56,7 @@ Status (every 0.5 s during countdown/game, every 2 s otherwise; device is *onlin
 Result (stored verbatim in `sessions.result_json`; the backend never recomputes a score):
 ```json
 {"device_id":"track-1","session_id":"<uuid>","game_number":7,"started_at":"...","ended_at":"...",
- "end_reason":"finish|button","elapsed_s":31.2,"overtime_s":0.0,"clock":"0:31","sensor_connected":true,
+ "end_reason":"finish|button|time","elapsed_s":31.2,"overtime_s":0.0,"clock":"0:31","sensor_connected":true,
  "score":{"total":82,"available":100,"categories":[
    {"key":"braking","name":"Braking","kept":23,"available":35,"lost":12,"detail":"1 hard"},
    {"key":"acceleration", ...}, {"key":"cornering", ...}, {"key":"time", ...}]},

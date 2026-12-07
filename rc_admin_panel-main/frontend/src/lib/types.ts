@@ -89,6 +89,8 @@ export type PlayerResults = {
   rank: number | null
   attempts_left: number
   max_attempts: number
+  /** Entries in the raffle draw from the best score so far (0 = not in the draw yet). */
+  raffle_entries?: number
 }
 
 export type LiveStatus = {

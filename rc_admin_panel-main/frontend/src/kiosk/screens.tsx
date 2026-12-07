@@ -11,10 +11,17 @@ export function LiveScreen({
   live,
   attempt,
   maxAttempts,
+  onPlayAgain,
+  playAgainBusy = false,
+  playAgainError = null,
 }: {
   live: LiveStatus | null
   attempt: number
   maxAttempts: number
+  /** Offered in overtime (only when the player has another chance): ends this game, starts the next one. */
+  onPlayAgain?: () => void
+  playAgainBusy?: boolean
+  playAgainError?: string | null
 }) {
   const est = useRef(new DurationEstimator())
   // Local model of the device's elapsed time: base value + time since we received it.
@@ -58,6 +65,7 @@ export function LiveScreen({
     lastTen = !overtime && remaining <= 10
     text = fmtRemaining(remaining)
   }
+  if (live?.state === 'OVERTIME') overtime = true
   return (
     <div className="kiosk flex h-full flex-col items-center justify-center gap-6 p-5 text-center sm:gap-8 sm:p-10" data-testid="live">
       <div className="text-xl uppercase tracking-widest text-slate-400 sm:text-3xl">
@@ -70,6 +78,14 @@ export function LiveScreen({
         <span className="text-[4.5rem] sm:text-[10rem]">{text ? text[0] : live?.clock ?? '--:--'}</span>
         {text && <span className="text-[2.25rem] text-brand sm:text-[5rem]">{text[1]}</span>}
       </div>
+      {onPlayAgain && (overtime || playAgainBusy) && (
+        <div className="flex w-full max-w-xl flex-col gap-3">
+          {playAgainError && <div role="alert" className="text-lg text-amber-300 sm:text-2xl">{playAgainError}</div>}
+          <button className="btn-primary h-16 text-2xl sm:h-24 sm:text-3xl" disabled={playAgainBusy} onClick={onPlayAgain}>
+            {playAgainBusy ? 'Starting next attempt…' : 'Play again'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -154,6 +170,10 @@ export function ResultScreen({
           autoCloseS={autoReturnS}
           paused={paused}
           onClose={onDone}
+          onPlayAgain={onPlayAgain}
+          canPlayAgain={canPlayAgain}
+          playAgainBusy={playAgainBusy}
+          playAgainError={playAgainError}
         />
       )}
     </div>

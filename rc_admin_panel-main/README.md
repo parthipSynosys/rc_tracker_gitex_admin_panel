@@ -126,7 +126,7 @@ Interactive docs: `http://<server>:8000/api/docs`.
 
 | Area | Endpoints |
 |---|---|
-| Kiosk | `GET /api/kiosk/state` · `POST /api/players/check` · `POST /api/players/results` · `POST /api/sessions` · `GET /api/sessions/{id}` · `GET /api/sessions/{id}/summary` · `GET /api/leaderboard?limit=10` · `WS /ws/live` |
+| Kiosk | `GET /api/kiosk/state` · `POST /api/players/check` · `POST /api/players/results` · `POST /api/sessions` · `GET /api/sessions/{id}` · `GET /api/sessions/{id}/summary` · `POST /api/sessions/{id}/end` (Play again in overtime) · `GET /api/leaderboard?limit=10` · `WS /ws/live` |
 | Device | `GET /api/device/commands` · `POST /api/device/ack` · `POST /api/device/status` · `POST /api/device/results` (header `X-Device-Key`) |
 | Admin (JWT) | `POST /api/admin/login` · `GET /overview` · `POST /kiosk` · `POST /sessions/{id}/close` · `GET/PATCH/DELETE /players[/{id}]` · `POST /players/{id}/grant-attempt` · `GET /sessions[/{id}]` · `GET /leaderboard` · `GET/PUT /settings` · `GET /export/players.csv` · `GET /export/sessions.csv` · `GET /audit` · `GET/POST/PATCH /users` · `WS /ws/admin?token=` |
 

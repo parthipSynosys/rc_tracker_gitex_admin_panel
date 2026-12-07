@@ -29,6 +29,7 @@ const view = (id: string, attempt: number): SessionView => ({
   sensor_connected: true, score_total: 82, score_available: 100, categories: [], counts: null, rank: 1, best_score: 82,
 })
 const sessionPosts: unknown[] = []
+const endPosts: string[] = []
 let shownView: SessionView // what /api/sessions/s1 answers
 const SUMMARY: PlayerResults = {
   display_name: 'Aisha K.',
@@ -37,15 +38,20 @@ const SUMMARY: PlayerResults = {
     { attempt: 2, score_total: 90, score_available: 100, elapsed_s: 28.4, end_reason: 'finish' },
     { attempt: 3, score_total: null, score_available: 15, elapsed_s: 33.0, end_reason: 'finish' },
   ],
-  best_score: 90, best_attempt: 2, rank: 4, attempts_left: 0, max_attempts: 3,
+  best_score: 90, best_attempt: 2, rank: 4, attempts_left: 0, max_attempts: 3, raffle_entries: 3,
 }
+let summary: PlayerResults // what /api/sessions/s1/summary answers
 
 function mockBackend() {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     let body: unknown = {}
     if (url === '/api/kiosk/state') body = kiosk
     else if (url === '/api/sessions/s1') body = shownView
-    else if (url === '/api/sessions/s1/summary') body = SUMMARY
+    else if (url === '/api/sessions/s1/summary') body = summary
+    else if (url.endsWith('/end') && init?.method === 'POST') {
+      endPosts.push(url)
+      body = { ok: true }
+    }
     else if (url === '/api/sessions' && init?.method === 'POST') {
       sessionPosts.push(JSON.parse(String(init.body)))
       body = { session_id: 's3', attempt: 2, max_attempts: 3, attempts_left_after: 1, countdown_s: 6 }
@@ -81,6 +87,7 @@ describe('KioskApp result screen', () => {
     }
     sessionPosts.length = 0
     shownView = view('s1', 1)
+    summary = SUMMARY
     mockBackend()
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -138,6 +145,42 @@ describe('KioskApp result screen', () => {
   })
 })
 
+describe('KioskApp Play again in overtime', () => {
+  beforeEach(() => {
+    kiosk = {
+      device_online: true, busy: false, kiosk_open: true, event_name: 'Test', countdown_s: 6, max_attempts: 3,
+      result_screen_s: 30, leaderboard_size: 10, default_phone_region: 'AE', current: null,
+    }
+    sessionPosts.length = 0
+    endPosts.length = 0
+    shownView = { ...view('s1', 1), status: 'RUNNING', score_total: null }
+    summary = SUMMARY
+    mockBackend()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows Play again in overtime: ends the game on the track, then starts the next attempt', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><KioskApp /></QueryClientProvider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'register' }))
+    send(status({ busy: true, session_id: 's1', state: 'RUNNING', clock: '0:05', elapsed_s: 25, active_session_id: 's1' }))
+    await screen.findByTestId('live')
+    expect(screen.queryByRole('button', { name: 'Play again' })).not.toBeInTheDocument() // normal time
+
+    send(status({ busy: true, session_id: 's1', state: 'OVERTIME', clock: '-0:04', elapsed_s: 34, active_session_id: 's1' }))
+    await user.click(await screen.findByRole('button', { name: 'Play again' }))
+    expect(endPosts).toEqual(['/api/sessions/s1/end'])
+    expect(await screen.findByRole('button', { name: 'Starting next attempt…' })).toBeDisabled()
+
+    // The track ended the game and posted the result: attempt 2 starts by itself
+    shownView = view('s1', 1)
+    send({ type: 'result', session_id: 's1' } as LiveMessage)
+    expect(await screen.findByText('Attempt 2 of 3', {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(sessionPosts).toEqual([{ name: 'Aisha Khan', phone: '0501234567', consent: true }])
+  })
+})
+
 describe('KioskApp results popup', () => {
   beforeEach(() => {
     kiosk = {
@@ -146,6 +189,7 @@ describe('KioskApp results popup', () => {
     }
     sessionPosts.length = 0
     shownView = view('s1', 1)
+    summary = SUMMARY
     mockBackend()
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -162,8 +206,27 @@ describe('KioskApp results popup', () => {
     expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('Best')
     expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('90/100')
     expect(within(popup).getByTestId('attempt-3')).toHaveTextContent('No score')
+    expect(within(popup).getByTestId('raffle-entries')).toHaveTextContent('3 entries in the raffle draw')
+    expect(within(popup).queryByRole('button', { name: 'Play again' })).not.toBeInTheDocument() // no chances left
     await user.click(within(popup).getByRole('button', { name: /^Finish/ }))
     expect(await screen.findByRole('button', { name: 'register' })).toBeInTheDocument()
+  })
+
+  it('offers Play again in the popup while chances are left', async () => {
+    summary = {
+      ...SUMMARY,
+      attempts: SUMMARY.attempts.slice(0, 1),
+      best_score: 70, best_attempt: 1, attempts_left: 2, raffle_entries: 2,
+    }
+    await toResultScreen()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^Done/ }))
+    const popup = await screen.findByTestId('results-popup')
+    expect(await within(popup).findByTestId('raffle-entries')).toHaveTextContent('2 entries in the raffle draw')
+    await user.click(within(popup).getByRole('button', { name: 'Play again' }))
+    expect(sessionPosts).toEqual([{ name: 'Aisha Khan', phone: '0501234567', consent: true }])
+    expect(await screen.findByText('Attempt 2 of 3')).toBeInTheDocument()
+    expect(screen.queryByTestId('results-popup')).not.toBeInTheDocument()
   })
 
   it('opens by itself after the last attempt', async () => {

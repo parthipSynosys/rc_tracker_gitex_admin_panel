@@ -11,6 +11,7 @@ async def test_session_summary_lists_every_attempt_and_best(client, device):
     assert [(a["attempt"], a["score_total"]) for a in s["attempts"]] == [(1, 70), (2, 90), (3, 40)]
     assert s["best_score"] == 90 and s["best_attempt"] == 2 and s["rank"] == 1
     assert s["attempts_left"] == 0 and s["max_attempts"] == 3
+    assert s["raffle_entries"] == 3  # best 90 -> 3 entries, same rule as the draw
     # Any of the player's sessions gives the same summary
     assert (await client.get(f"/api/sessions/{sids[0]}/summary")).json() == s
     assert "phone" not in str(s).lower()
@@ -24,6 +25,7 @@ async def test_summary_skips_failed_starts_and_handles_no_score(client, device):
     s = (await client.get(f"/api/sessions/{sid}/summary")).json()
     assert [(a["attempt"], a["score_total"]) for a in s["attempts"]] == [(1, None), (2, 55)]
     assert s["best_score"] == 55 and s["best_attempt"] == 2 and s["attempts_left"] == 1
+    assert s["raffle_entries"] == 2
 
 
 async def test_unknown_session_summary_is_404(client):
@@ -52,6 +54,16 @@ async def test_results_by_phone(client, device):
 
     new = (await client.post("/api/players/results", json={"phone": "0559876543"})).json()
     assert new["attempts"] == [] and new["best_score"] is None and new["attempts_left"] == 3
+    assert new["raffle_entries"] == 0 and body["raffle_entries"] == 3
 
     bad = await client.post("/api/players/results", json={"phone": "12"})
     assert bad.status_code == 422 and bad.json()["code"] == "INVALID_PHONE"
+
+
+async def test_raffle_entries_match_the_draw(client, device):
+    sid = await play(client, device, total=None)  # played without a score: 1 entry
+    assert (await client.get(f"/api/sessions/{sid}/summary")).json()["raffle_entries"] == 1
+    sid = await play(client, device, total=40)
+    assert (await client.get(f"/api/sessions/{sid}/summary")).json()["raffle_entries"] == 1
+    sid = await play(client, device, total=50)
+    assert (await client.get(f"/api/sessions/{sid}/summary")).json()["raffle_entries"] == 2

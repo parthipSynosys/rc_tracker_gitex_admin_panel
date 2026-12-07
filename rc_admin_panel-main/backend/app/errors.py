@@ -18,6 +18,7 @@ MESSAGES = {
     "UNAUTHORIZED": "Login required.",
     "FORBIDDEN": "You don't have permission for this action.",
     "NOT_FOUND": "Not found.",
+    "NOT_IN_OVERTIME": "Play again is only possible in overtime.",
 }
 
 STATUS = {
@@ -34,6 +35,7 @@ STATUS = {
     "UNAUTHORIZED": 401,
     "FORBIDDEN": 403,
     "NOT_FOUND": 404,
+    "NOT_IN_OVERTIME": 409,
 }
 
 

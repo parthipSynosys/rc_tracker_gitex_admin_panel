@@ -46,9 +46,12 @@ from ..models import (
     Player,
 )
 from ..schemas.device import GAME_STATES, AckIn, ResultIn, StartSessionCommand, StatusIn
-from . import leaderboard, players
+from . import leaderboard, players, raffle
 
 log = logging.getLogger("app.game")
+
+END_SESSION = "end_session"  # device command: end this running game now (kiosk Play again in overtime)
+END_COMMAND_TTL_S = 15       # an end_session command not picked up by then is dropped
 
 
 def num(v: float | None) -> float | int | None:
@@ -369,7 +372,12 @@ class Game:
                 .order_by(DeviceCommand.id)
             ).all()
             for cmd, status, created in rows:
-                if status != PENDING or (created is not None and created < stale_before):
+                if (cmd.payload_json or {}).get("type") == END_SESSION:
+                    # Kiosk "Play again" in overtime: only while that game still runs, and only if fresh.
+                    if status != RUNNING or cmd.created_at < now - timedelta(seconds=END_COMMAND_TTL_S):
+                        cmd.cancelled_at = now
+                        continue
+                elif status != PENDING or (created is not None and created < stale_before):
                     cmd.cancelled_at = now
                     continue
                 res = s.execute(
@@ -380,6 +388,35 @@ class Game:
                 if res.rowcount == 1:
                     return dict(cmd.payload_json)
         return None
+
+    # ------------------------------------------------------------------ kiosk: Play again in overtime
+    def end_session(self, session_id: str) -> dict[str, Any]:
+        """Kiosk "Play again" during overtime: ask the track to end this game now (like its END button).
+        The game's result is posted by the device as usual; the kiosk then starts the next attempt."""
+        with self.db.session() as s:
+            gs = s.get(GameSession, session_id)
+            if gs is None:
+                raise ApiError("NOT_FOUND")
+            device_id = gs.device_id
+            rt = self.hub.devices.get(device_id)
+            status = (rt.status if rt else None) or {}
+            if not (gs.status == RUNNING and self.hub.is_online(device_id)
+                    and status.get("session_id") == session_id and status.get("state") == "OVERTIME"):
+                raise ApiError("NOT_IN_OVERTIME")
+            queued = s.execute(
+                select(DeviceCommand.id).where(
+                    DeviceCommand.session_id == session_id,
+                    DeviceCommand.delivered_at.is_(None),
+                    DeviceCommand.cancelled_at.is_(None),
+                )
+            ).first()
+            if queued is None:  # pressed twice: one command is enough
+                s.add(DeviceCommand(device_id=device_id, session_id=session_id, created_at=utcnow(),
+                                    payload_json={"type": END_SESSION, "session_id": session_id,
+                                                  "reason": "play_again"}))
+        self.hub.wake(device_id)
+        log.info("session %s: Play again pressed in overtime - asking the track to end it", session_id)
+        return {"ok": True}
 
     # ------------------------------------------------------------------ device: ack
     def handle_ack(self, body: AckIn) -> tuple[int, dict[str, Any]]:
@@ -577,6 +614,9 @@ class Game:
         ).scalars().all()
         entry = leaderboard.rank_of(s, p.id) if p.deleted_at is None else None
         best_attempt = next((gs.attempt_no for gs in played if entry and gs.id == entry.session_id), None)
+        # Raffle entries exactly as the draw counts them (best score of the FINISHED games; deleted: none).
+        scores = [gs.score_total for gs in played if gs.score_total is not None]
+        entries = raffle.entries_for(max(scores) if scores else None) if played and p.deleted_at is None else 0
         return {
             "attempts": [
                 {
@@ -593,6 +633,7 @@ class Game:
             "rank": entry.rank if entry else None,
             "attempts_left": left,
             "max_attempts": allowed,
+            "raffle_entries": entries,
         }
 
     def session_summary(self, session_id: str) -> dict[str, Any] | None:
@@ -615,7 +656,7 @@ class Game:
             p = players.get_by_phone(s, phone)
             if p is None:
                 return {"attempts": [], "best_score": None, "best_attempt": None, "rank": None,
-                        "attempts_left": st.max_attempts, "max_attempts": st.max_attempts}
+                        "attempts_left": st.max_attempts, "max_attempts": st.max_attempts, "raffle_entries": 0}
             return self._player_summary(s, p, st)
 
     def current(self, s: Session, device_id: str) -> dict[str, Any] | None:

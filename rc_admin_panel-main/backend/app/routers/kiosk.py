@@ -57,6 +57,12 @@ def get_session_summary(session_id: str, ctx: AppContext = Depends(get_ctx)) -> 
     return summary
 
 
+@router.post("/sessions/{session_id}/end")
+def end_session(session_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """Play again during overtime: the track ends this game now, its result is stored as usual."""
+    return ctx.game.end_session(session_id)
+
+
 @router.get("/sessions/{session_id}")
 def get_session(session_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     """Public result view. The session id is an unguessable UUID; no personal data is returned."""

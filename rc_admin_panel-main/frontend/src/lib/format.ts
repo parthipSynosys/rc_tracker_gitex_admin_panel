@@ -33,6 +33,7 @@ export const KIOSK_ERRORS: Record<string, string> = {
   DEVICE_REJECTED: "The track couldn't start your game. Please try again in a moment.",
   RATE_LIMITED: 'Too many tries. Please wait a minute.',
   NETWORK: 'No connection to the server. Please ask a staff member.',
+  NOT_IN_OVERTIME: 'Your game has already ended.',
 }
 
 export function kioskError(code: string | undefined): string {

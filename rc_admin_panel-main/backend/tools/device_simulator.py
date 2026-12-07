@@ -228,6 +228,13 @@ class Simulator:
         return self.state in ("COUNTDOWN", "RUNNING", "OVERTIME") or self.session is not None
 
     def handle_command(self, cmd: dict):
+        if cmd.get("type") == "end_session":  # kiosk Play again in overtime: end this game now
+            if self.session and self.session.get("session_id") == cmd.get("session_id") and self.state == "RUNNING":
+                self.log("<< end_session (Play again on the kiosk)")
+                self.end_game("button")
+            else:
+                self.log(f"<< end_session for {cmd.get('session_id')} ignored - not the running game")
+            return
         if cmd.get("type") != "start_session":
             self.log(f"unknown command {cmd}")
             return
@@ -307,7 +314,7 @@ class Simulator:
         cats.append(time_cat)
         return {"total": sum(c["kept"] for c in cats), "available": 100, "categories": cats}
 
-    def end_game(self):
+    def end_game(self, reason: str | None = None):
         elapsed = time.monotonic() - self.game_start
         sid = self.session["session_id"] if self.session else None
         result = {
@@ -316,7 +323,7 @@ class Simulator:
             "game_number": self.game_number,
             "started_at": self.started_at,
             "ended_at": now_iso(),
-            "end_reason": "finish" if self.rng.random() < 0.9 else "button",
+            "end_reason": reason or ("finish" if self.rng.random() < 0.9 else "button"),
             "elapsed_s": round(elapsed, 2),
             "overtime_s": round(max(0.0, elapsed - TIME_LIMIT_S), 2),
             "clock": clock(elapsed),

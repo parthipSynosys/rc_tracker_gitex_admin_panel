@@ -11,6 +11,8 @@ import { LiveScreen, ResultScreen } from './screens'
 export const INACTIVITY_MS = 60_000
 /** Give up waiting for the countdown/failed event of a START-button hand-off after this long. */
 export const HANDOFF_WAIT_MS = 15_000
+/** Give up starting the next attempt automatically (Play again in overtime) after this long. */
+export const AUTO_AGAIN_WAIT_MS = 20_000
 
 type Screen =
   | { name: 'register' }
@@ -65,6 +67,10 @@ export function KioskApp() {
   const [againError, setAgainError] = useState<string | null>(null)
   // Session the track's START button is starting for the player on the result screen (until its ack).
   const [handoff, setHandoff] = useState<string | null>(null)
+  // "Play again" in overtime: the track was asked to end this game; start the next attempt once it has.
+  const [autoAgain, setAutoAgain] = useState(false)
+  const [endBusy, setEndBusy] = useState(false)
+  const [endError, setEndError] = useState<string | null>(null)
   const screenRef = useRef(screen)
   screenRef.current = screen
 
@@ -134,6 +140,8 @@ export function KioskApp() {
     setAgainError(null)
     setAgainBusy(false)
     setHandoff(null)
+    setAutoAgain(false)
+    setEndError(null)
     qc.removeQueries({ queryKey: ['session'] })
     setFormKey((k) => k + 1)
     setScreen({ name: 'register' })
@@ -148,6 +156,13 @@ export function KioskApp() {
     return () => clearTimeout(t)
   }, [handoff])
 
+  // Safety net: the track never ended the game (or never got free) after Play again in overtime.
+  useEffect(() => {
+    if (!autoAgain) return
+    const t = setTimeout(() => setAutoAgain(false), AUTO_AGAIN_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [autoAgain])
+
   const activeSession = screen.name === 'register' ? null : screen.session
   const sessionQ = useQuery({
     queryKey: ['session', activeSession?.session_id],
@@ -159,7 +174,10 @@ export function KioskApp() {
   // Live -> Result when the device's result is stored (WS push or polling fallback).
   useEffect(() => {
     if (screen.name !== 'live' || !sessionQ.data) return
-    if (sessionQ.data.status === 'FINISHED') setScreen({ name: 'result', session: screen.session })
+    if (sessionQ.data.status === 'FINISHED') {
+      setEndError(null)
+      setScreen({ name: 'result', session: screen.session })
+    }
     else if (sessionQ.data.status === 'FAILED') reset()
   }, [screen, sessionQ.data, reset])
 
@@ -169,7 +187,8 @@ export function KioskApp() {
   // (session_id null) or this player's next attempt being started from the track. Either way the
   // player must not be sent away while it runs; Play again comes back once the track is free.
   const trackBusyElsewhere = !!state?.busy && state.current?.session_id !== activeSession?.session_id
-  const resultPaused = handoff !== null || trackBusyElsewhere
+  const resultPaused = handoff !== null || trackBusyElsewhere || autoAgain
+  const canPlayAgain = !!state && state.device_online && !state.busy && state.kiosk_open && !handoff
 
   async function playAgain() {
     if (!player.current) return
@@ -187,6 +206,30 @@ export function KioskApp() {
       setAgainBusy(false)
     }
   }
+
+  /** Play again during overtime: the track ends this game (its score is kept), then the next attempt starts. */
+  async function endAndPlayAgain() {
+    if (screen.name !== 'live' || endBusy || autoAgain) return
+    setEndBusy(true)
+    setEndError(null)
+    try {
+      await api(`/api/sessions/${screen.session.session_id}/end`, { method: 'POST' })
+      setAutoAgain(true)
+    } catch (e) {
+      setEndError(kioskError(e instanceof ApiError ? e.code : undefined))
+    } finally {
+      setEndBusy(false)
+    }
+  }
+
+  // The ended game's result is on screen: start the next attempt as soon as the track is free.
+  const playAgainRef = useRef(playAgain)
+  playAgainRef.current = playAgain
+  useEffect(() => {
+    if (screen.name !== 'result' || !autoAgain || !canPlayAgain || againBusy) return
+    setAutoAgain(false)
+    void playAgainRef.current()
+  }, [screen.name, autoAgain, canPlayAgain, againBusy])
 
   return (
     <div className="h-full bg-gradient-to-b from-header-top via-ink-900 to-ink-900">
@@ -221,6 +264,9 @@ export function KioskApp() {
           live={myLive}
           attempt={screen.session.attempt}
           maxAttempts={screen.session.max_attempts}
+          onPlayAgain={screen.session.attempts_left_after > 0 && player.current ? endAndPlayAgain : undefined}
+          playAgainBusy={endBusy || autoAgain}
+          playAgainError={endError}
         />
       )}
       {screen.name === 'result' && sessionQ.data && (
@@ -228,9 +274,9 @@ export function KioskApp() {
           key={screen.session.session_id}
           view={sessionQ.data}
           autoReturnS={state?.result_screen_s ?? 20}
-          canPlayAgain={!!state && state.device_online && !state.busy && state.kiosk_open && !handoff}
+          canPlayAgain={canPlayAgain}
           paused={resultPaused}
-          playAgainBusy={againBusy}
+          playAgainBusy={againBusy || autoAgain}
           playAgainError={againError}
           onPlayAgain={playAgain}
           onDone={reset}

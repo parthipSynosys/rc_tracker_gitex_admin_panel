@@ -13,21 +13,40 @@ type Props = {
   /** Freeze the auto-close countdown. */
   paused?: boolean
   onClose: () => void
+  /** Offer "Play again" (shown only while the player has chances left). */
+  onPlayAgain?: () => void
+  canPlayAgain?: boolean
+  playAgainBusy?: boolean
+  playAgainError?: string | null
 }
 
 /** Popup with every played attempt and the best score among them. */
-export function ResultsPopup({ title, results, error = null, closeLabel, autoCloseS, paused = false, onClose }: Props) {
+export function ResultsPopup({
+  title,
+  results,
+  error = null,
+  closeLabel,
+  autoCloseS,
+  paused = false,
+  onClose,
+  onPlayAgain,
+  canPlayAgain = false,
+  playAgainBusy = false,
+  playAgainError = null,
+}: Props) {
   const [left, setLeft] = useState(autoCloseS ?? 0)
   useEffect(() => {
-    if (!autoCloseS || paused) return
+    if (!autoCloseS || paused || playAgainBusy) return
     const id = setInterval(() => setLeft((l) => l - 1), 1000)
     return () => clearInterval(id)
-  }, [autoCloseS, paused])
+  }, [autoCloseS, paused, playAgainBusy])
   useEffect(() => {
-    if (autoCloseS && left <= 0 && !paused) onClose()
-  }, [autoCloseS, left, paused, onClose])
+    if (autoCloseS && left <= 0 && !paused && !playAgainBusy) onClose()
+  }, [autoCloseS, left, paused, playAgainBusy, onClose])
 
   const best = results?.attempts.find((a) => a.attempt === results.best_attempt)
+  const entries = results?.raffle_entries ?? 0
+  const showPlayAgain = !!onPlayAgain && !!results && results.attempts_left > 0
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 sm:p-8">
       <div
@@ -97,13 +116,38 @@ export function ResultsPopup({ title, results, error = null, closeLabel, autoClo
                 ? `${results.attempts_left} of ${results.max_attempts} chances left`
                 : 'All chances used. Thanks for playing!'}
             </div>
+
+            {entries > 0 && (
+              <div className="rounded-xl border border-brand/40 bg-brand/10 px-4 py-3 text-center text-lg sm:text-2xl" data-testid="raffle-entries">
+                🎟️ <span className="font-bold">{entries} {entries === 1 ? 'entry' : 'entries'}</span> in the raffle draw
+              </div>
+            )}
           </>
         )}
 
-        <button type="button" className="btn-primary h-16 text-2xl sm:h-20 sm:text-3xl" onClick={onClose}>
-          {closeLabel}
-          {autoCloseS ? ` (${Math.max(0, left)})` : ''}
-        </button>
+        {playAgainError && showPlayAgain && (
+          <div role="alert" className="text-center text-lg text-amber-300 sm:text-2xl">{playAgainError}</div>
+        )}
+        <div className="flex flex-col gap-4 sm:flex-row">
+          {showPlayAgain && (
+            <button
+              type="button"
+              className="btn-primary h-16 flex-1 text-2xl sm:h-20 sm:text-3xl"
+              disabled={!canPlayAgain || playAgainBusy}
+              onClick={onPlayAgain}
+            >
+              {playAgainBusy ? 'Starting…' : 'Play again'}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${showPlayAgain ? 'btn-ghost' : 'btn-primary'} h-16 flex-1 text-2xl sm:h-20 sm:text-3xl`}
+            onClick={onClose}
+          >
+            {closeLabel}
+            {autoCloseS ? ` (${Math.max(0, left)})` : ''}
+          </button>
+        </div>
       </div>
     </div>
   )
