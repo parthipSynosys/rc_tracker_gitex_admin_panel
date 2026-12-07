@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Track screen palette (opencv ui/combined.py). Tailwind classes get the same values from tailwind.config.js;
+   these variables are for any hand-written CSS. Keep the two in step. */
+:root {
+  --bg: #0B1526;
+  --header-top: #112648;
+  --header-bottom: #0C192E;
+  --card: #121F36;
+  --card-border: #233756;
+  --inset: #0A1424;
+  --text: #F8F8F8;
+  --label: #98AAC0;
+  --dim: #606E80;
+  --blue: #3B82F6;
+  --blue-deep: #1D4ED8;
+  --cyan: #38BDF8;
+  --green: #22C55E;
+  --red: #EF4444;
+  --amber: #F59E0B;
+}
+
+html, body, #root { height: 100%; }
+body { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+.kiosk { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.tabular { font-variant-numeric: tabular-nums; }
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center rounded-xl px-4 py-2 font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed; }
+  .btn-primary { @apply btn bg-brand text-white hover:bg-brand-dark; }
+  .btn-ghost { @apply btn border border-ink-600 bg-ink-700 text-white hover:bg-ink-600; }
+  .btn-danger { @apply btn bg-red-500 text-white hover:bg-red-700; }
+  .input { @apply w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-white placeholder-slate-500 focus:border-brand focus:outline-none; }
+  .card { @apply rounded-2xl border border-ink-600 bg-ink-800 p-4 shadow-lg; }
+  .th { @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-400; }
+  .td { @apply px-3 py-2 text-sm; }
+}
