@@ -41,6 +41,22 @@ async def create_session(body: SessionIn, request: Request, ctx: AppContext = De
     return await ctx.game.create_session(body.name, body.phone, body.consent)
 
 
+@router.post("/players/results")
+def player_results(body: PhoneIn, request: Request, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """A returning player's played attempts + best score, by phone (no name, like /players/check)."""
+    ctx.limiter.hit("results", client_ip(request), ctx.config.rate_limit_check_per_min)
+    return ctx.game.phone_results(body.phone)
+
+
+@router.get("/sessions/{session_id}/summary")
+def get_session_summary(session_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """All attempts of this session's player and their best score (kiosk popup)."""
+    summary = ctx.game.session_summary(session_id)
+    if summary is None:
+        raise ApiError("NOT_FOUND")
+    return summary
+
+
 @router.get("/sessions/{session_id}")
 def get_session(session_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     """Public result view. The session id is an unguessable UUID; no personal data is returned."""

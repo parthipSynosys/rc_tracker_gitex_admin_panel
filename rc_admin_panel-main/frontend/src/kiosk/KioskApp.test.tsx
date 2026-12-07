@@ -1,8 +1,8 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { KioskState, LiveMessage, SessionStart, SessionView } from '../lib/types'
+import type { KioskState, LiveMessage, PlayerResults, SessionStart, SessionView } from '../lib/types'
 
 // The socket is replaced by a handle the test pushes messages through.
 const socket = vi.hoisted(() => ({ handler: null as ((m: LiveMessage) => void) | null }))
@@ -29,12 +29,23 @@ const view = (id: string, attempt: number): SessionView => ({
   sensor_connected: true, score_total: 82, score_available: 100, categories: [], counts: null, rank: 1, best_score: 82,
 })
 const sessionPosts: unknown[] = []
+let shownView: SessionView // what /api/sessions/s1 answers
+const SUMMARY: PlayerResults = {
+  display_name: 'Aisha K.',
+  attempts: [
+    { attempt: 1, score_total: 70, score_available: 100, elapsed_s: 31.2, end_reason: 'finish' },
+    { attempt: 2, score_total: 90, score_available: 100, elapsed_s: 28.4, end_reason: 'finish' },
+    { attempt: 3, score_total: null, score_available: 15, elapsed_s: 33.0, end_reason: 'finish' },
+  ],
+  best_score: 90, best_attempt: 2, rank: 4, attempts_left: 0, max_attempts: 3,
+}
 
 function mockBackend() {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     let body: unknown = {}
     if (url === '/api/kiosk/state') body = kiosk
-    else if (url === '/api/sessions/s1') body = view('s1', 1)
+    else if (url === '/api/sessions/s1') body = shownView
+    else if (url === '/api/sessions/s1/summary') body = SUMMARY
     else if (url === '/api/sessions' && init?.method === 'POST') {
       sessionPosts.push(JSON.parse(String(init.body)))
       body = { session_id: 's3', attempt: 2, max_attempts: 3, attempts_left_after: 1, countdown_s: 6 }
@@ -52,14 +63,14 @@ const status = (over: Partial<Extract<LiveMessage, { type: 'status' }>>): LiveMe
 const sleep = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)))
 
 /** Register, let the device run attempt 1 and post its result: ends on the result screen. */
-async function toResultScreen() {
+async function toResultScreen(attempt = 1) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={qc}><KioskApp /></QueryClientProvider>)
   await userEvent.setup().click(await screen.findByRole('button', { name: 'register' }))
   expect(screen.getByTestId('countdown-value')).toBeInTheDocument()
   send(status({ busy: true, session_id: 's1', state: 'RUNNING', active_session_id: 's1' })) // GO -> live
   await screen.findByTestId('result', {}, { timeout: 3000 })
-  expect(screen.getByText('Aisha K. · Attempt 1 of 3')).toBeInTheDocument()
+  expect(screen.getByText(`Aisha K. · Attempt ${attempt} of 3`)).toBeInTheDocument()
 }
 
 describe('KioskApp result screen', () => {
@@ -69,6 +80,7 @@ describe('KioskApp result screen', () => {
       result_screen_s: 1, leaderboard_size: 10, default_phone_region: 'AE', current: null,
     }
     sessionPosts.length = 0
+    shownView = view('s1', 1)
     mockBackend()
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -100,7 +112,9 @@ describe('KioskApp result screen', () => {
     await sleep(1300)
     expect(screen.getByTestId('result')).toBeInTheDocument()
     send({ type: 'session', event: 'failed', session_id: 's2', attempt: 2, max_attempts: 3, previous_session_id: 's1' })
-    await waitFor(() => expect(screen.queryByTestId('result')).not.toBeInTheDocument(), { timeout: 2000 })
+    // The timer runs out: the results popup shows, then closes by itself back to the form
+    await screen.findByTestId('results-popup', {}, { timeout: 2500 })
+    await waitFor(() => expect(screen.queryByTestId('result')).not.toBeInTheDocument(), { timeout: 3000 })
     expect(screen.getByRole('button', { name: 'register' })).toBeInTheDocument()
   })
 
@@ -121,6 +135,44 @@ describe('KioskApp result screen', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Play again' }))
     expect(sessionPosts).toEqual([{ name: 'Aisha Khan', phone: '0501234567', consent: true }])
     expect(await screen.findByText('Attempt 2 of 3')).toBeInTheDocument()
+  })
+})
+
+describe('KioskApp results popup', () => {
+  beforeEach(() => {
+    kiosk = {
+      device_online: true, busy: false, kiosk_open: true, event_name: 'Test', countdown_s: 6, max_attempts: 3,
+      result_screen_s: 30, leaderboard_size: 10, default_phone_region: 'AE', current: null,
+    }
+    sessionPosts.length = 0
+    shownView = view('s1', 1)
+    mockBackend()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('Done shows every attempt and the best score; Finish goes back to the form', async () => {
+    await toResultScreen()
+    expect(screen.queryByTestId('results-popup')).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^Done/ }))
+    const popup = await screen.findByRole('dialog', { name: 'Aisha K. – your results' })
+    expect(await within(popup).findByTestId('best-score')).toHaveTextContent('90/100')
+    expect(within(popup).getByText('Leaderboard rank #4')).toBeInTheDocument()
+    expect(within(popup).getByTestId('attempt-1')).toHaveTextContent('70/100')
+    expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('Best')
+    expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('90/100')
+    expect(within(popup).getByTestId('attempt-3')).toHaveTextContent('No score')
+    await user.click(within(popup).getByRole('button', { name: /^Finish/ }))
+    expect(await screen.findByRole('button', { name: 'register' })).toBeInTheDocument()
+  })
+
+  it('opens by itself after the last attempt', async () => {
+    shownView = { ...view('s1', 3), attempts_left: 0 }
+    await toResultScreen(3)
+    const popup = await screen.findByTestId('results-popup')
+    expect(await within(popup).findByTestId('best-score')).toHaveTextContent('90')
+    expect(within(popup).getByText('All chances used. Thanks for playing!')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Play again' })).not.toBeInTheDocument()
   })
 })
 

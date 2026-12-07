@@ -72,6 +72,25 @@ export type SessionView = {
   best_score: number | null
 }
 
+export type AttemptResult = {
+  attempt: number
+  score_total: number | null
+  score_available: number | null
+  elapsed_s: number | null
+  end_reason: string | null
+}
+
+/** Every played attempt + best score. From /api/sessions/{id}/summary (with display_name) or /api/players/results. */
+export type PlayerResults = {
+  display_name?: string
+  attempts: AttemptResult[]
+  best_score: number | null
+  best_attempt: number | null
+  rank: number | null
+  attempts_left: number
+  max_attempts: number
+}
+
 export type LiveStatus = {
   type: 'status'
   device_id: string

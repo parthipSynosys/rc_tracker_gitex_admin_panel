@@ -567,6 +567,57 @@ class Game:
                 "best_score": num(entry.best_score) if entry else None,
             }
 
+    def _player_summary(self, s: Session, p: Player, st: app_settings.EventSettings) -> dict[str, Any]:
+        """Every played attempt of a player plus their best score (same rule as the leaderboard)."""
+        left, allowed = players.attempts_left(s, p, st.max_attempts)
+        played = s.execute(
+            select(GameSession)
+            .where(GameSession.player_id == p.id, GameSession.status == FINISHED)
+            .order_by(GameSession.attempt_no)
+        ).scalars().all()
+        entry = leaderboard.rank_of(s, p.id) if p.deleted_at is None else None
+        best_attempt = next((gs.attempt_no for gs in played if entry and gs.id == entry.session_id), None)
+        return {
+            "attempts": [
+                {
+                    "attempt": gs.attempt_no,
+                    "score_total": num(gs.score_total),
+                    "score_available": num(gs.score_available),
+                    "elapsed_s": gs.elapsed_s,
+                    "end_reason": gs.end_reason,
+                }
+                for gs in played
+            ],
+            "best_score": num(entry.best_score) if entry else None,
+            "best_attempt": best_attempt,
+            "rank": entry.rank if entry else None,
+            "attempts_left": left,
+            "max_attempts": allowed,
+        }
+
+    def session_summary(self, session_id: str) -> dict[str, Any] | None:
+        """All attempts of the player of this session (kiosk popup after the last result / Done)."""
+        st = self.settings()
+        with self.db.session() as s:
+            gs = s.get(GameSession, session_id)
+            if gs is None:
+                return None
+            return {"display_name": display_name(gs.player.name), **self._player_summary(s, gs.player, st)}
+
+    def phone_results(self, phone_raw: str) -> dict[str, Any]:
+        """A returning player's attempts by phone. Like /players/check, never returns the name."""
+        st = self.settings()
+        try:
+            phone = normalize_phone(phone_raw, st.default_phone_region)
+        except InvalidPhone:
+            raise ApiError("INVALID_PHONE")
+        with self.db.session() as s:
+            p = players.get_by_phone(s, phone)
+            if p is None:
+                return {"attempts": [], "best_score": None, "best_attempt": None, "rank": None,
+                        "attempts_left": st.max_attempts, "max_attempts": st.max_attempts}
+            return self._player_summary(s, p, st)
+
     def current(self, s: Session, device_id: str) -> dict[str, Any] | None:
         rt = self.hub.devices.get(device_id)
         status = (rt.status if rt else None) or {}

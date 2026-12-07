@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../lib/api'
 import { digitsOnly, kioskError } from '../lib/format'
-import type { CheckResult, SessionStart } from '../lib/types'
+import type { CheckResult, PlayerResults, SessionStart } from '../lib/types'
+import { ResultsPopup } from './ResultsPopup'
 
 type Props = {
   onStarted: (s: SessionStart, name: string, phone: string) => void
@@ -30,11 +31,16 @@ export function RegisterForm({ onStarted, onCancel, notice = null, checkDelayMs 
   const [checking, setChecking] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A returning player's earlier attempts (same phone = same player).
+  const [past, setPast] = useState<PlayerResults | null>(null)
+  const [showPast, setShowPast] = useState(false)
   const seq = useRef(0)
 
   useEffect(() => {
     setCheck(null)
     setPhoneError(null)
+    setPast(null)
+    setShowPast(false)
     if (!phoneLooksComplete(phone)) return
     const my = ++seq.current
     const ctrl = new AbortController()
@@ -42,7 +48,20 @@ export function RegisterForm({ onStarted, onCancel, notice = null, checkDelayMs 
       setChecking(true)
       try {
         const r = await api<CheckResult>('/api/players/check', { method: 'POST', body: { phone }, signal: ctrl.signal })
-        if (my === seq.current) setCheck(r)
+        if (my !== seq.current) return
+        setCheck(r)
+        if (r.attempts_left < r.max_attempts) {
+          // Played before: fetch their results. Best effort - a failure here never blocks registering.
+          try {
+            const res = await api<PlayerResults>('/api/players/results', { method: 'POST', body: { phone }, signal: ctrl.signal })
+            if (my === seq.current && res.attempts.length > 0) {
+              setPast(res)
+              if (r.attempts_left <= 0) setShowPast(true) // nothing else to do: show them right away
+            }
+          } catch {
+            /* results are optional */
+          }
+        }
       } catch (e) {
         if ((e as Error).name === 'AbortError' || my !== seq.current) return
         setPhoneError(kioskError(e instanceof ApiError ? e.code : undefined))
@@ -77,6 +96,10 @@ export function RegisterForm({ onStarted, onCancel, notice = null, checkDelayMs 
   }
 
   return (
+    <>
+    {showPast && past && (
+      <ResultsPopup title="Your results" results={past} closeLabel="Close" onClose={() => setShowPast(false)} />
+    )}
     <form onSubmit={submit} className="mx-auto flex w-full max-w-2xl flex-col gap-5 sm:gap-6" noValidate>
       <h1 className="text-4xl font-black sm:text-5xl">Who's driving?</h1>
       {notice && (
@@ -127,6 +150,11 @@ export function RegisterForm({ onStarted, onCancel, notice = null, checkDelayMs 
           {!checking && noChances && <span className="text-red-400">No chances left</span>}
         </span>
       </label>
+      {!checking && past && (
+        <button type="button" className="btn-ghost -mt-2 h-14 self-start px-6 text-xl sm:h-16 sm:text-2xl" onClick={() => setShowPast(true)}>
+          See your results
+        </button>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl bg-red-500/15 p-4 text-lg text-red-300 sm:text-2xl">
@@ -145,5 +173,6 @@ export function RegisterForm({ onStarted, onCancel, notice = null, checkDelayMs 
         </button>
       </div>
     </form>
+    </>
   )
 }

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { fmtScore } from '../lib/format'
+import { useQuery } from '@tanstack/react-query'
+import { api, ApiError } from '../lib/api'
+import { fmtScore, kioskError } from '../lib/format'
 import { DurationEstimator, fmtRemaining } from '../lib/gameClock'
-import type { LiveStatus, SessionView } from '../lib/types'
+import type { LiveStatus, PlayerResults, SessionView } from '../lib/types'
+import { ResultsPopup } from './ResultsPopup'
 
 /** Live game: attempt + the same countdown as the track screen (MM:SS.mmm, red in overtime). */
 export function LiveScreen({
@@ -92,14 +95,21 @@ export function ResultScreen({
   onDone: () => void
 }) {
   const [left, setLeft] = useState(autoReturnS)
+  // All attempts + best score: shown when the player is done, and right away after their last attempt.
+  const [summaryOpen, setSummaryOpen] = useState(view.attempts_left <= 0)
+  const summaryQ = useQuery({
+    queryKey: ['summary', view.session_id],
+    queryFn: () => api<PlayerResults>(`/api/sessions/${view.session_id}/summary`),
+    enabled: summaryOpen,
+  })
   useEffect(() => {
-    if (paused) return
+    if (paused || summaryOpen) return
     const id = setInterval(() => setLeft((l) => l - 1), 1000)
     return () => clearInterval(id)
-  }, [paused])
+  }, [paused, summaryOpen])
   useEffect(() => {
-    if (left <= 0 && !playAgainBusy && !paused) onDone()
-  }, [left, playAgainBusy, paused, onDone])
+    if (left <= 0 && !playAgainBusy && !paused && !summaryOpen) setSummaryOpen(true)
+  }, [left, playAgainBusy, paused, summaryOpen])
 
   const hasScore = view.score_total !== null
   return (
@@ -131,10 +141,21 @@ export function ResultScreen({
             {playAgainBusy ? 'Starting…' : 'Play again'}
           </button>
         )}
-        <button className="btn-ghost h-16 flex-1 text-2xl sm:h-24 sm:text-3xl" onClick={onDone}>
+        <button className="btn-ghost h-16 flex-1 text-2xl sm:h-24 sm:text-3xl" onClick={() => setSummaryOpen(true)}>
           Done ({Math.max(0, left)})
         </button>
       </div>
+      {summaryOpen && (
+        <ResultsPopup
+          title={`${view.display_name} – your results`}
+          results={summaryQ.data}
+          error={summaryQ.error ? kioskError(summaryQ.error instanceof ApiError ? summaryQ.error.code : undefined) : null}
+          closeLabel="Finish"
+          autoCloseS={autoReturnS}
+          paused={paused}
+          onClose={onDone}
+        />
+      )}
     </div>
   )
 }
