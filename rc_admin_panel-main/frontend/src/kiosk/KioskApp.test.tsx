@@ -206,7 +206,7 @@ describe('KioskApp results popup', () => {
     expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('Best')
     expect(within(popup).getByTestId('attempt-2')).toHaveTextContent('90/100')
     expect(within(popup).getByTestId('attempt-3')).toHaveTextContent('No score')
-    expect(within(popup).getByTestId('raffle-entries')).toHaveTextContent('3 entries in the raffle draw')
+    expect(within(popup).queryByTestId('raffle-entries')).not.toBeInTheDocument() // not shown on the kiosk
     expect(within(popup).queryByRole('button', { name: 'Play again' })).not.toBeInTheDocument() // no chances left
     await user.click(within(popup).getByRole('button', { name: /^Finish/ }))
     expect(await screen.findByRole('button', { name: 'register' })).toBeInTheDocument()
@@ -222,7 +222,7 @@ describe('KioskApp results popup', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: /^Done/ }))
     const popup = await screen.findByTestId('results-popup')
-    expect(await within(popup).findByTestId('raffle-entries')).toHaveTextContent('2 entries in the raffle draw')
+    expect(await within(popup).findByTestId('best-score')).toHaveTextContent('70')
     await user.click(within(popup).getByRole('button', { name: 'Play again' }))
     expect(sessionPosts).toEqual([{ name: 'Aisha Khan', phone: '0501234567', consent: true }])
     expect(await screen.findByText('Attempt 2 of 3')).toBeInTheDocument()

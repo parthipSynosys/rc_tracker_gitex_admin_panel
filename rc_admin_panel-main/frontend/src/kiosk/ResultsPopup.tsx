@@ -45,7 +45,6 @@ export function ResultsPopup({
   }, [autoCloseS, left, paused, playAgainBusy, onClose])
 
   const best = results?.attempts.find((a) => a.attempt === results.best_attempt)
-  const entries = results?.raffle_entries ?? 0
   const showPlayAgain = !!onPlayAgain && !!results && results.attempts_left > 0
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 sm:p-8">
@@ -116,12 +115,6 @@ export function ResultsPopup({
                 ? `${results.attempts_left} of ${results.max_attempts} chances left`
                 : 'All chances used. Thanks for playing!'}
             </div>
-
-            {entries > 0 && (
-              <div className="rounded-xl border border-brand/40 bg-brand/10 px-4 py-3 text-center text-lg sm:text-2xl" data-testid="raffle-entries">
-                🎟️ <span className="font-bold">{entries} {entries === 1 ? 'entry' : 'entries'}</span> in the raffle draw
-              </div>
-            )}
           </>
         )}
 
